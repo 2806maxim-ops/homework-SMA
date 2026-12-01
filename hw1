@@ -1,1 +1,195 @@
+import json
+import time
+from pathlib import Path
+
+import pandas as pd
+import requests
+
+HEADERS = {
+    "User-Agent": "miniDH-scraping-course/1.0 (https://github.com/Minidegree-DH/miniDH-scraping)"
+}
+
+OPENLIBRARY_API = "https://openlibrary.org/search.json"
+
+OL_HEADERS = {
+    "User-Agent": "miniDH-scraping-course/1.0 (https://github.com/Minidegree-DH/miniDH-scraping; maalstepanenko@edu.hse.ru)"
+}
+
+query = "author:Snorri Sturluson"
+FIELDS = "key,title,author_name,edition_count,language,first_publish_year,subject"
+params = {"q": query,
+          "limit": 5,
+          "fields": FIELDS}
+
+def get_json(url: str, params: dict, attempts: int = 3, headers: dict = HEADERS) -> dict:
+    for attempt in range(1, attempts + 1):
+        try:
+            response = requests.get(url, params=params, headers=headers, timeout=10)
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
+            print(f"Попытка {attempt}: нет ответа от сервера")
+            time.sleep(5)
+            continue
+
+        if response.status_code in (429, 503):
+            print(f"Попытка {attempt}: код {response.status_code}, сервер просит подождать")
+            time.sleep(5)
+            continue
+
+        response.raise_for_status()
+        return response.json()
+
+    raise RuntimeError(f"Не удалось получить ответ за {attempts} попытки: {url}")
+
+data = get_json(OPENLIBRARY_API, params, headers=HEADERS)
+data.keys()
+
+print(f'Было найдено {data["numFound"]} записей')
+
+def search_ol(query: str, max_records: int = 10000, limit: int = 500, max_requests: int = 20) -> list[dict]:
+    records = []
+    offset = 0
+
+    for _ in range(max_requests):
+        params = {"q": query, "limit": limit, "offset": offset, "fields": FIELDS}
+        data = get_json(OPENLIBRARY_API, params, headers=HEADERS)
+        docs = data.get("docs", [])
+        records.extend(docs)
+
+        if len(records) >= min(data["numFound"], max_records) or not docs:
+            break
+
+        offset += limit
+        time.sleep(1)
+
+    return records
+
+
+test = search_ol(query, max_records=250, limit=100)
+len(test)
+
+def first(value):
+    if isinstance(value, list) and value:
+        return value[0]
+    return None
+
+
+print(first(["eng"]), first([]), first(None))
+
+def count_items(value) -> int:
+    if isinstance(value, list):
+        return len(value)
+    return 0
+
+
+print(count_items(["rus", "eng"]), count_items(None))
+
+snorri = search_ol(query, max_records=3000, limit=100)
+len(snorri)
+
+rows = []
+
+for record in snorri:
+    rows.append({
+        "key": record["key"],
+        "title": record.get("title"),
+        "author": ", ".join(record.get("author_name")),
+        "year": record.get("first_publish_year"),
+        "language": first(record.get("language")),
+        "n_languages": count_items(record.get("language")),
+        "publisher": first(record.get("publisher")),
+        "editions": record.get("edition_count"),
+        "link": "https://openlibrary.org" + record["key"],
+    })
+
+df = pd.DataFrame(rows)
+
+df.head(9)
+
+df["year"] = df["year"].astype("Int64")
+df.to_csv("snorri.csv", index=False, encoding="utf-8")
+
+top = df.sort_values("editions", ascending=False).head(20)
+
+ax = top.plot(kind="barh", x="title", y="editions", figsize=(10, 6), legend=False)
+ax.set_xlabel("Число изданий по каталогу")
+ax.set_ylabel("Произведение")
+ax.set_title("20 произведений Снорри по числу изданий, согласно данным Open Library")
+ax.invert_yaxis()
+
+top = df.sort_values("editions", ascending=False).head(20)
+top[["title", "editions"]]
+
+lang_stats = (
+    df.groupby("language")["editions"]
+      .sum()
+      .sort_values(ascending=False)
+      .reset_index()
+)
+
+lang_stats.columns = ["language", "total_editions"]
+print(lang_stats.head(20))
+
+ax = lang_stats.head(20).plot(
+    kind="barh", x="language", y="total_editions",
+    figsize=(10, 6), legend=False
+)
+ax.set_xlabel("Число изданий по каталогу")
+ax.set_ylabel("Язык")
+ax.set_title("Издания произведений Снорри по языкам, согласно Open Library")
+ax.invert_yaxis()
+
+subset = df[df["language"] == "eng"]
+top = subset.sort_values("editions", ascending=False).head(30)
+
+ax = top.plot(kind="barh", x="title", y="editions", figsize=(10, 6), legend=False)
+ax.set_xlabel("Число изданий по каталогу")
+ax.set_ylabel("Произведение")
+ax.set_title("Произведения Снорри на английском по числу изданий")
+ax.invert_yaxis()
+
+top[["title", "editions"]].reset_index(drop=True)
+
+subset = df[df["language"] == "nor"]
+top = subset.sort_values("editions", ascending=False).head(100)
+
+ax = top.plot(kind="barh", x="title", y="editions", figsize=(10, 6), legend=False)
+ax.set_xlabel("Число изданий по каталогу")
+ax.set_ylabel("Произведение")
+ax.set_title("Произведения Снорри на норвежском по числу изданий")
+ax.invert_yaxis()
+
+top[["title", "editions"]].reset_index(drop=True)
+
+subset = df[df["language"] == "dan"]
+top = subset.sort_values("editions", ascending=False).head(100)
+
+ax = top.plot(kind="barh", x="title", y="editions", figsize=(10, 6), legend=False)
+ax.set_xlabel("Число изданий по каталогу")
+ax.set_ylabel("Произведение")
+ax.set_title("Произведения Снорри на датском по числу изданий")
+ax.invert_yaxis()
+
+top[["title", "editions"]].reset_index(drop=True)
+
+subset = df[df["language"] == "ice"]
+top = subset.sort_values("editions", ascending=False).head(100)
+
+ax = top.plot(kind="barh", x="title", y="editions", figsize=(10, 6), legend=False)
+ax.set_xlabel("Число изданий по каталогу")
+ax.set_ylabel("Произведение")
+ax.set_title("Произведения Снорри на исландском по числу изданий")
+ax.invert_yaxis()
+
+top[["title", "editions"]].reset_index(drop=True)
+
+subset = df[df["language"] == "ger"]
+top = subset.sort_values("editions", ascending=False).head(100)
+
+ax = top.plot(kind="barh", x="title", y="editions", figsize=(10, 6), legend=False)
+ax.set_xlabel("Число изданий по каталогу")
+ax.set_ylabel("Произведение")
+ax.set_title("Произведения Снорри на немецком по числу изданий")
+ax.invert_yaxis()
+
+top[["title", "editions"]].reset_index(drop=True)
 
